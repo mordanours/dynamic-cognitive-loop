@@ -390,3 +390,10 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Prevent wide KaTeX display formulas from overflowing mobile viewports */
+.katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.4rem 0;
+}
