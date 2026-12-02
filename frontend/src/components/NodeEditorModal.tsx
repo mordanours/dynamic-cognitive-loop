@@ -7,14 +7,17 @@ import {
   Eye,
   EyeOff,
   Layers,
+  Link2,
   Loader2,
   Pencil,
   Plus,
   Save,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
-import { api, CrystallizedNode, DomainSlug, NodeType, RichBlock } from '../api';
+import { api, CrystallizedNode, DomainSlug, EdgeRelationType, NodeEdge, NodeType, RichBlock } from '../api';
+import { getRelationMeta, USER_SELECTABLE_RELATIONS } from '../lib/relations';
 import { RichMarkdown } from './RichMarkdown';
 import { IconBadge, Modal } from './ui/Modal';
 
@@ -96,6 +99,9 @@ interface Props {
   defaultFolderPath: string;
   defaultNodeType?: NodeType;
   folderPaths: string[];
+  allNodes?: CrystallizedNode[];
+  edges?: NodeEdge[];
+  onEdgesChanged?: () => Promise<void> | void;
   onClose: () => void;
   onSaved: (saved: CrystallizedNode, mode: 'create' | 'edit') => Promise<void> | void;
   onDeleted: (nodeId: string, title: string) => Promise<void> | void;
@@ -108,6 +114,9 @@ export function NodeEditorModal({
   defaultFolderPath,
   defaultNodeType = 'decision',
   folderPaths,
+  allNodes = [],
+  edges = [],
+  onEdgesChanged,
   onClose,
   onSaved,
   onDeleted,
@@ -130,11 +139,24 @@ export function NodeEditorModal({
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Semantic edge inline editor state
+  const [addingEdge, setAddingEdge] = useState(false);
+  const [newEdgeTargetId, setNewEdgeTargetId] = useState('');
+  const [newEdgeAnchor, setNewEdgeAnchor] = useState('');
+  const [newEdgeRel, setNewEdgeRel] = useState<EdgeRelationType>('explains');
+  const [newEdgeRationale, setNewEdgeRationale] = useState('');
+  const [edgeBusy, setEdgeBusy] = useState(false);
+
   useEffect(() => {
     if (!open) return;
     setError(null);
     setConfirmDelete(false);
     setPreviewMarkdown(false);
+    setAddingEdge(false);
+    setNewEdgeTargetId('');
+    setNewEdgeAnchor('');
+    setNewEdgeRel('explains');
+    setNewEdgeRationale('');
     if (node) {
       const rel = (node.folder_path || `${node.domain_slug}/核心认知`).split('/').slice(1).join('/') || '核心认知';
       setNodeType(node.node_type);
@@ -160,6 +182,58 @@ export function NodeEditorModal({
   }, [open, node, defaultFolderPath, defaultNodeType]);
 
   const effectiveFolders = Array.from(new Set([folderPath, ...folderPaths].filter(Boolean)));
+
+  const outgoingEdges = node ? edges.filter((e) => e.source_id === node.id) : [];
+  const incomingEdges = node ? edges.filter((e) => e.target_id === node.id) : [];
+  const linkCandidates = node
+    ? allNodes
+        .filter((n) => n.id !== node.id)
+        .sort((a, b) => {
+          const sameA = a.domain_slug === node.domain_slug ? 0 : 1;
+          const sameB = b.domain_slug === node.domain_slug ? 0 : 1;
+          return sameA - sameB;
+        })
+    : [];
+
+  const handleCreateEdge = async () => {
+    if (!node || !newEdgeTargetId) {
+      setError('请选择要关联的目标卡片');
+      return;
+    }
+    setEdgeBusy(true);
+    setError(null);
+    try {
+      await api.createEdge({
+        source_id: node.id,
+        target_id: newEdgeTargetId,
+        relation_type: newEdgeRel,
+        anchor_text: newEdgeAnchor.trim(),
+        rationale: newEdgeRationale.trim(),
+      });
+      setAddingEdge(false);
+      setNewEdgeTargetId('');
+      setNewEdgeAnchor('');
+      setNewEdgeRationale('');
+      await onEdgesChanged?.();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setEdgeBusy(false);
+    }
+  };
+
+  const handleDeleteEdge = async (edgeId: string) => {
+    setEdgeBusy(true);
+    setError(null);
+    try {
+      await api.deleteEdge(edgeId);
+      await onEdgesChanged?.();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setEdgeBusy(false);
+    }
+  };
 
   const handleAddRichBlock = () => {
     setRichBlocks((prev) => [...prev, { title: '', markdown: '' }]);
@@ -668,7 +742,193 @@ export function NodeEditorModal({
           )}
         </div>
 
-        {/* Row 6: Confidence & Conversion Weight */}
+        {/* Row 6: Semantic links management (edit mode) */}
+        {isEdit && node && (
+          <div className="space-y-2.5 rounded-2xl border border-line bg-paper p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-1.5 text-sm font-extrabold text-ink">
+                  <Link2 className="h-4 w-4 text-mind-600" />
+                  卡片关联网络（下划虚线链接）
+                </div>
+                <div className="text-xs text-ink-muted">
+                  设置正文词句或 LaTeX 公式片段关联到其他卡片；也可在卡片阅读态直接划词建链
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAddingEdge((v) => !v)}
+                className="btn btn-soft-mind btn-sm"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {addingEdge ? '收起表单' : '新增关联'}
+              </button>
+            </div>
+
+            {addingEdge && (
+              <div className="space-y-2.5 rounded-2xl border border-mind-200 bg-surface p-3">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div>
+                    <label className="label !text-xs">目标卡片 *</label>
+                    <select
+                      value={newEdgeTargetId}
+                      onChange={(e) => setNewEdgeTargetId(e.target.value)}
+                      className="input !py-1.5 !text-sm"
+                    >
+                      <option value="">-- 选择目标卡片 --</option>
+                      {linkCandidates.map((cand) => {
+                        const relFolder = (cand.folder_path || '').split('/').slice(1).join('/') || '核心认知';
+                        const domMark = cand.domain_slug === node.domain_slug ? '' : `[跨领域:${cand.domain_slug}] `;
+                        return (
+                          <option key={cand.id} value={cand.id}>
+                            {domMark}[/{relFolder}] {cand.title}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="label !text-xs">关联关系</label>
+                    <select
+                      value={newEdgeRel}
+                      onChange={(e) => setNewEdgeRel(e.target.value as EdgeRelationType)}
+                      className="input !py-1.5 !text-sm"
+                    >
+                      {USER_SELECTABLE_RELATIONS.map((r) => (
+                        <option key={r.value} value={r.value}>
+                          {r.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div>
+                    <label className="label !text-xs">下划虚线锚点词 / 公式片段</label>
+                    <input
+                      value={newEdgeAnchor}
+                      onChange={(e) => setNewEdgeAnchor(e.target.value)}
+                      placeholder="正文词句或公式（留空则为整卡关联）"
+                      className="input !py-1.5 !text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="label !text-xs">关联说明（选填）</label>
+                    <input
+                      value={newEdgeRationale}
+                      onChange={(e) => setNewEdgeRationale(e.target.value)}
+                      placeholder="悬浮预览时显示的解释"
+                      className="input !py-1.5 !text-sm"
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setAddingEdge(false)} className="btn btn-ghost btn-sm">
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCreateEdge}
+                    disabled={edgeBusy || !newEdgeTargetId}
+                    className="btn btn-mind btn-press btn-sm"
+                  >
+                    {edgeBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Link2 className="h-3.5 w-3.5" />}
+                    添加关联
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {outgoingEdges.length === 0 && incomingEdges.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-line-strong py-3 text-center text-xs text-ink-muted">
+                当前卡片暂无语义关联。点击右上方「新增关联」，或直接在卡片上划选文字建立虚线链接。
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {outgoingEdges.map((edge) => {
+                  const rel = getRelationMeta(edge.relation_type);
+                  return (
+                    <div
+                      key={edge.id}
+                      className="flex items-start justify-between gap-2 rounded-xl border border-line bg-surface px-3 py-2"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className={`chip ${rel.chipClass} !py-0 !text-[11px]`}>{rel.shortLabel}</span>
+                          {edge.anchor_text ? (
+                            <span className="rounded border-b border-dashed border-mind-500 bg-mind-50/50 px-1.5 text-xs font-bold text-ink">
+                              {edge.anchor_text}
+                            </span>
+                          ) : (
+                            <span className="chip chip-muted !py-0 !text-[11px]">整卡关联</span>
+                          )}
+                          <span className="text-xs text-ink-muted">→</span>
+                          <span className="truncate text-xs font-extrabold text-ink">
+                            {edge.target_title || edge.target_id}
+                          </span>
+                          {edge.origin === 'ai' && (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-mind-600">
+                              <Sparkles className="h-2.5 w-2.5" />
+                              AI
+                            </span>
+                          )}
+                        </div>
+                        {edge.rationale && <div className="text-xs text-ink-muted">{edge.rationale}</div>}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={edgeBusy}
+                        onClick={() => handleDeleteEdge(edge.id)}
+                        className="icon-btn shrink-0 text-coral-600 hover:bg-coral-50"
+                        title="删除此关联"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+
+                {incomingEdges.length > 0 && (
+                  <div className="pt-1">
+                    <div className="mb-1 text-[11px] font-bold text-ink-muted">
+                      被以下卡片引用（反向链接 · {incomingEdges.length}）
+                    </div>
+                    <div className="space-y-1.5">
+                      {incomingEdges.map((edge) => {
+                        const rel = getRelationMeta(edge.relation_type);
+                        return (
+                          <div
+                            key={edge.id}
+                            className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-line bg-paper-2/70 px-3 py-1.5 text-xs"
+                          >
+                            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                              <span className="truncate font-bold text-ink">{edge.source_title || edge.source_id}</span>
+                              <span className={`chip ${rel.chipClass} !py-0 !text-[11px]`}>{rel.shortLabel}</span>
+                              {edge.anchor_text && (
+                                <span className="truncate text-ink-muted">「{edge.anchor_text}」</span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              disabled={edgeBusy}
+                              onClick={() => handleDeleteEdge(edge.id)}
+                              className="icon-btn shrink-0 text-coral-600 hover:bg-coral-50"
+                              title="移除该反向关联"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Row 7: Confidence & Conversion Weight */}
         <div className="grid grid-cols-1 gap-4 rounded-2xl border border-line bg-paper p-3.5 sm:grid-cols-2">
           <div>
             <div className="mb-1 flex items-center justify-between text-xs font-bold text-ink-soft">

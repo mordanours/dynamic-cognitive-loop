@@ -177,6 +177,58 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         """
     )
 
+    # Migrate legacy node_edges table (composite PK without id/anchor_text/user_id) to rich semantic edges
+    edge_cols = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(node_edges)").fetchall()
+    }
+    if "id" not in edge_cols:
+        legacy_edges = conn.execute("SELECT * FROM node_edges").fetchall()
+        conn.execute("DROP TABLE node_edges")
+        conn.execute(
+            """
+            CREATE TABLE node_edges (
+                id              TEXT PRIMARY KEY,
+                user_id         TEXT NOT NULL DEFAULT 'usr_default',
+                source_id       TEXT NOT NULL REFERENCES crystallized_nodes(id) ON DELETE CASCADE,
+                target_id       TEXT NOT NULL REFERENCES crystallized_nodes(id) ON DELETE CASCADE,
+                relation_type   TEXT NOT NULL DEFAULT 'explains',
+                anchor_text     TEXT NOT NULL DEFAULT '',
+                rationale       TEXT NOT NULL DEFAULT '',
+                origin          TEXT NOT NULL DEFAULT 'user',
+                created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        for le in legacy_edges:
+            src_row = conn.execute(
+                "SELECT user_id FROM crystallized_nodes WHERE id = ?", (le["source_id"],)
+            ).fetchone()
+            tgt_row = conn.execute(
+                "SELECT id FROM crystallized_nodes WHERE id = ?", (le["target_id"],)
+            ).fetchone()
+            if src_row and tgt_row:
+                conn.execute(
+                    """
+                    INSERT INTO node_edges (id, user_id, source_id, target_id, relation_type, anchor_text, rationale, origin, created_at)
+                    VALUES (?, ?, ?, ?, ?, '', '', 'ai', COALESCE(?, CURRENT_TIMESTAMP))
+                    """,
+                    (
+                        new_id("edg"),
+                        src_row["user_id"],
+                        le["source_id"],
+                        le["target_id"],
+                        le["relation_type"],
+                        le["created_at"],
+                    ),
+                )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_node_edges_user_source ON node_edges(user_id, source_id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_node_edges_user_target ON node_edges(user_id, target_id)"
+    )
+
 
 def seed_user_defaults(conn: sqlite3.Connection, user_id: str) -> None:
     """Ensure a user has their own starter schemas, profile, and fixed system folders."""

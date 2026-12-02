@@ -12,12 +12,14 @@ import {
   Layers,
   LayoutGrid,
   Leaf,
+  Link2,
   Loader2,
   LogOut,
   Moon,
   Pencil,
   Plus,
   Settings,
+  Sparkles,
   Sprout,
   Sun,
   TreeDeciduous,
@@ -35,6 +37,7 @@ import {
   DomainSlug,
   getStoredToken,
   Metrics,
+  NodeEdge,
   NodeType,
   setStoredToken,
   setUnauthorizedHandler,
@@ -46,6 +49,7 @@ import { AuditModal } from './components/AuditModal';
 import { AuthScreen } from './components/AuthScreen';
 import { ActionCard, NodeCard } from './components/Cards';
 import { NodeEditorModal } from './components/NodeEditorModal';
+import { QuickLinkModal } from './components/QuickLinkModal';
 import { SettingsModal } from './components/SettingsModal';
 import { SocraticModal } from './components/SocraticModal';
 import { SphericalTree3D } from './components/SphericalTree3D';
@@ -83,6 +87,7 @@ export function App() {
   const [proposals, setProposals] = useState<ArchitectProposal[]>([]);
   const [dueSocraticNodes, setDueSocraticNodes] = useState<CrystallizedNode[]>([]);
   const [folders, setFolders] = useState<DomainFolder[]>([]);
+  const [edges, setEdges] = useState<NodeEdge[]>([]);
 
   // UI state
   const [viewMode, setViewMode] = useState<'workspace' | 'tree3d' | 'metrics'>('workspace');
@@ -108,6 +113,19 @@ export function App() {
     open: false,
     node: null,
   });
+  const [quickLinkState, setQuickLinkState] = useState<{
+    open: boolean;
+    sourceNode: CrystallizedNode | null;
+    anchorText: string;
+  }>({ open: false, sourceNode: null, anchorText: '' });
+  const [pendingScrollNodeId, setPendingScrollNodeId] = useState<string | null>(null);
+  const [highlightedNodeId, setHighlightedNodeId] = useState<string | null>(null);
+  const [jumpReturn, setJumpReturn] = useState<{
+    nodeId: string;
+    title: string;
+    domainSlug: DomainSlug;
+    folderPath: string | null;
+  } | null>(null);
 
   // Freshly crystallized cards (ids that appeared since the previous refresh) get a short glow.
   const knownNodeIds = useRef<Set<string> | null>(null);
@@ -124,14 +142,16 @@ export function App() {
     setProposals([]);
     setDueSocraticNodes([]);
     setFolders([]);
+    setEdges([]);
     setSelectedDomain(null);
     setSelectedFolderPath(null);
+    setJumpReturn(null);
     setBanner(null);
     knownNodeIds.current = null;
   }, []);
 
   const refreshAll = useCallback(async () => {
-    const [m, p, doms, s, n, a, prop, due, flds] = await Promise.all([
+    const [m, p, doms, s, n, a, prop, due, flds, edg] = await Promise.all([
       api.getMetrics(),
       api.getProfile(),
       api.listDomains(),
@@ -141,6 +161,7 @@ export function App() {
       api.listProposals(),
       api.getDueSocratic(),
       api.listFolders(),
+      api.listEdges(),
     ]);
     setMetrics(m);
     setBandwidth(p.current_bandwidth);
@@ -151,6 +172,7 @@ export function App() {
     setProposals(prop);
     setDueSocraticNodes(due.due_nodes);
     setFolders(flds);
+    setEdges(edg);
   }, []);
 
   useEffect(() => {
@@ -230,6 +252,97 @@ export function App() {
       setBusyId(null);
     }
   };
+
+  const handleDiscoverLinks = async () => {
+    if (!selectedDomain) return;
+    setBusyId('discover_links');
+    setBanner(null);
+    try {
+      const res = await api.discoverLinks(selectedDomain, selectedFolderPath);
+      await refreshAll();
+      setBanner({
+        type: 'ok',
+        text:
+          res.created_count > 0
+            ? `AI 织网完成：已在当前领域跨目录新增 ${res.created_count} 条语义关联（文字/公式下方已显示虚线）`
+            : '当前领域卡片关联已较完整，暂未发现新的高价值关联',
+      });
+    } catch (e) {
+      setBanner({ type: 'err', text: (e as Error).message });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const nodesById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+
+  const { outgoingByNodeId, incomingByNodeId } = useMemo(() => {
+    const out = new Map<string, NodeEdge[]>();
+    const inc = new Map<string, NodeEdge[]>();
+    for (const e of edges) {
+      const oList = out.get(e.source_id);
+      if (oList) oList.push(e);
+      else out.set(e.source_id, [e]);
+      const iList = inc.get(e.target_id);
+      if (iList) iList.push(e);
+      else inc.set(e.target_id, [e]);
+    }
+    return { outgoingByNodeId: out, incomingByNodeId: inc };
+  }, [edges]);
+
+  const handleJumpToNode = useCallback(
+    (targetId: string, fromNodeId?: string) => {
+      const target = nodesById.get(targetId);
+      if (!target) {
+        setBanner({ type: 'err', text: '目标卡片不存在或已被删除' });
+        return;
+      }
+      if (fromNodeId && fromNodeId !== targetId) {
+        const fromNode = nodesById.get(fromNodeId);
+        if (fromNode) {
+          setJumpReturn({
+            nodeId: fromNode.id,
+            title: fromNode.short_keyword || fromNode.title,
+            domainSlug: fromNode.domain_slug,
+            folderPath: selectedFolderPath,
+          });
+        }
+      }
+      const targetRel =
+        (target.folder_path || `${target.domain_slug}/核心认知`).split('/').slice(1).join('/') || '核心认知';
+      setViewMode('workspace');
+      setSelectedDomain(target.domain_slug);
+      if (selectedDomain !== target.domain_slug || (selectedFolderPath !== null && selectedFolderPath !== targetRel)) {
+        setSelectedFolderPath(targetRel);
+      }
+      if (typeFilter !== 'all' && typeFilter !== target.node_type) {
+        setTypeFilter('all');
+      }
+      setPendingScrollNodeId(target.id);
+    },
+    [nodesById, selectedDomain, selectedFolderPath, typeFilter],
+  );
+
+  // Smooth scroll & pulse highlight when jumping to a linked card
+  useEffect(() => {
+    if (!pendingScrollNodeId) return;
+    const targetId = pendingScrollNodeId;
+    const t = window.setTimeout(() => {
+      const el = document.getElementById(`node-card-${targetId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        setHighlightedNodeId(targetId);
+        setPendingScrollNodeId(null);
+      }
+    }, 120);
+    return () => window.clearTimeout(t);
+  }, [pendingScrollNodeId, selectedDomain, selectedFolderPath, viewMode, typeFilter]);
+
+  useEffect(() => {
+    if (!highlightedNodeId) return;
+    const t = window.setTimeout(() => setHighlightedNodeId(null), 2400);
+    return () => window.clearTimeout(t);
+  }, [highlightedNodeId]);
 
   const activeActions = useMemo(
     () => actions.filter((a) => a.status === 'active' || a.status === 'proposed'),
@@ -533,8 +646,10 @@ export function App() {
                 domains={domains}
                 nodes={nodes}
                 folders={folders}
+                semanticEdges={edges}
                 onStartSocratic={(id) => setSocraticNodeId(id)}
                 onProposeAction={handleProposeAction}
+                onJumpToWorkbench={(id) => handleJumpToNode(id)}
               />
             </motion.div>
           ) : !selectedDomain ? (
@@ -772,6 +887,19 @@ export function App() {
                     <Plus className="h-3.5 w-3.5" />
                     新建卡片
                   </button>
+                  <button
+                    onClick={handleDiscoverLinks}
+                    disabled={busyId !== null}
+                    title="让 AI 扫描当前领域内跨目录卡片，自动发现公式/概念关联并画下划虚线"
+                    className="btn btn-soft-mind btn-press btn-sm"
+                  >
+                    {busyId === 'discover_links' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    AI 发现关联
+                  </button>
                   {selectedFolderPath !== '核心认知/总结卡片' && (
                     <button
                       onClick={handleSummarizeFolder}
@@ -987,16 +1115,24 @@ export function App() {
                           node={node}
                           expanded={expandedNodeId === node.id}
                           fresh={freshIds.has(node.id)}
+                          highlighted={highlightedNodeId === node.id}
                           busy={busyId === node.id}
                           disabled={busyId !== null}
                           folderPaths={folderTree.allPaths}
                           currentRelPath={currentRelPath}
+                          outgoingEdges={outgoingByNodeId.get(node.id) || []}
+                          incomingEdges={incomingByNodeId.get(node.id) || []}
+                          nodesById={nodesById}
                           onToggleExpand={() => setExpandedNodeId(expandedNodeId === node.id ? null : node.id)}
                           onMove={async (p) => {
                             await api.moveNodeFolder(node.id, p);
                             await refreshAll();
                           }}
                           onEdit={() => setEditorState({ open: true, node })}
+                          onQuickLink={(sourceNode, selectedText) =>
+                            setQuickLinkState({ open: true, sourceNode, anchorText: selectedText })
+                          }
+                          onJumpToNode={(targetId, fromId) => handleJumpToNode(targetId, fromId)}
                           onVerify={async () => {
                             await api.verifyNode(node.id);
                             await refreshAll();
@@ -1095,6 +1231,9 @@ export function App() {
         defaultFolderPath={selectedFolderPath || '核心认知'}
         defaultNodeType={typeFilter === 'all' ? 'decision' : typeFilter}
         folderPaths={folderTree.allPaths}
+        allNodes={nodes}
+        edges={edges}
+        onEdgesChanged={refreshAll}
         onClose={() => setEditorState({ open: false, node: null })}
         onSaved={async (saved, mode) => {
           await refreshAll();
@@ -1116,6 +1255,59 @@ export function App() {
           setBanner({ type: 'ok', text: `已删除卡片「${deletedTitle}」` });
         }}
       />
+      <QuickLinkModal
+        open={quickLinkState.open}
+        sourceNode={quickLinkState.sourceNode}
+        initialAnchorText={quickLinkState.anchorText}
+        allNodes={nodes}
+        onClose={() => setQuickLinkState({ open: false, sourceNode: null, anchorText: '' })}
+        onCreated={async (edge) => {
+          await refreshAll();
+          setBanner({
+            type: 'ok',
+            text: `已建立关联：${edge.anchor_text ? `「${edge.anchor_text}」` : '整卡'} → 「${edge.target_title || '目标卡片'}」`,
+          });
+        }}
+      />
+
+      {/* Return pill after jumping via a card semantic link */}
+      <AnimatePresence>
+        {jumpReturn && (
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 20 }}
+            className={`fixed left-4 z-40 flex items-center gap-1.5 rounded-2xl border border-mind-200 bg-surface/95 px-3 py-2 shadow-pop backdrop-blur ${
+              isMobile ? 'bottom-20' : 'bottom-6'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                const back = jumpReturn;
+                setJumpReturn(null);
+                setViewMode('workspace');
+                setSelectedDomain(back.domainSlug);
+                setSelectedFolderPath(back.folderPath);
+                setPendingScrollNodeId(back.nodeId);
+              }}
+              className="flex items-center gap-1.5 text-xs font-extrabold text-mind-700 hover:text-mind-800"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <Link2 className="h-3.5 w-3.5" />
+              <span className="max-w-[200px] truncate">返回：{jumpReturn.title}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setJumpReturn(null)}
+              className="icon-btn !p-1"
+              aria-label="关闭返回提示"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <footer className="mt-12 pb-6 text-center text-xs text-ink-muted">
         <a href="https://beian.miit.gov.cn/" target="_blank" rel="noreferrer" className="hover:text-ink">

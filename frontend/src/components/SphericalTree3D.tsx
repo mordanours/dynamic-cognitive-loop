@@ -1,7 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Activity, BookOpen, Compass, GraduationCap, Pause, Play, RotateCcw, X } from 'lucide-react';
-import { CrystallizedNode, DomainFolder, NodeType, UserDomain } from '../api';
+import {
+  Activity,
+  BookOpen,
+  Compass,
+  ExternalLink,
+  GraduationCap,
+  Layers,
+  Link2,
+  Pause,
+  Play,
+  RotateCcw,
+  X,
+} from 'lucide-react';
+import { CrystallizedNode, DomainFolder, NodeEdge, NodeType, UserDomain } from '../api';
+import { getRelationMeta } from '../lib/relations';
+import { CardEdgeChip } from './CardLinkPopover';
 import { RichMarkdown } from './RichMarkdown';
 import { Segmented } from './ui/Living';
 
@@ -9,8 +23,10 @@ interface Props {
   domains: UserDomain[];
   nodes: CrystallizedNode[];
   folders: DomainFolder[];
+  semanticEdges?: NodeEdge[];
   onStartSocratic: (nodeId: string) => void;
   onProposeAction: (nodeId: string) => void;
+  onJumpToWorkbench?: (nodeId: string) => void;
 }
 
 interface TreeNode3D {
@@ -99,7 +115,15 @@ function readPalette() {
   };
 }
 
-export function SphericalTree3D({ domains, nodes, folders, onStartSocratic, onProposeAction }: Props) {
+export function SphericalTree3D({
+  domains,
+  nodes,
+  folders,
+  semanticEdges = [],
+  onStartSocratic,
+  onProposeAction,
+  onJumpToWorkbench,
+}: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rotRef = useRef({ yaw: 0.45, pitch: 0.22, zoom: 1.0 });
   const dragRef = useRef<{ active: boolean; x: number; y: number; moved: boolean }>({
@@ -111,9 +135,21 @@ export function SphericalTree3D({ domains, nodes, folders, onStartSocratic, onPr
   const projectedRef = useRef<{ node: TreeNode3D; sx: number; sy: number; sr: number; depth: number }[]>([]);
 
   const [autoRotate, setAutoRotate] = useState(true);
+  const [showNetwork, setShowNetwork] = useState(true);
   const [typeFilter, setTypeFilter] = useState<'all' | NodeType>('all');
   const [selectedNode, setSelectedNode] = useState<CrystallizedNode | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+
+  const nodesById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+
+  const selectedOutgoing = useMemo(
+    () => (selectedNode ? semanticEdges.filter((e) => e.source_id === selectedNode.id) : []),
+    [selectedNode, semanticEdges],
+  );
+  const selectedIncoming = useMemo(
+    () => (selectedNode ? semanticEdges.filter((e) => e.target_id === selectedNode.id) : []),
+    [selectedNode, semanticEdges],
+  );
 
   // Build 3-shell spherical hierarchy from folder_path + short_keyword
   const { treeNodes, edges } = useMemo(() => {
@@ -308,13 +344,24 @@ export function SphericalTree3D({ domains, nodes, folders, onStartSocratic, onPr
 
       const depthAlpha = (d: number) => Math.max(0.3, Math.min(1, (d + 360) / 560));
 
+      // Focus node & 1-hop semantic neighbors for network highlighting
+      const focusId = hoveredId || selectedNode?.id || null;
+      const focusNeighborIds = new Set<string>();
+      if (showNetwork && focusId) {
+        for (const se of semanticEdges) {
+          if (se.source_id === focusId) focusNeighborIds.add(se.target_id);
+          else if (se.target_id === focusId) focusNeighborIds.add(se.source_id);
+        }
+      }
+
       // Branches: curved, tapering, warm wood -> green near leaves
       for (const e of edges) {
         const a = projMap.get(e.from);
         const b = projMap.get(e.to);
         if (!a || !b) continue;
         const isHot = hoveredId === e.to || hoveredId === e.from || selectedNode?.id === e.to;
-        const alpha = depthAlpha((a.depth + b.depth) / 2);
+        const dimFactor = focusId && focusNeighborIds.size > 0 && !isHot ? 0.45 : 1;
+        const alpha = depthAlpha((a.depth + b.depth) / 2) * dimFactor;
         const toLeaf = b.node.kind === 'knowledge' || b.node.kind === 'decision' || b.node.kind === 'summary';
         const fromRoot = a.node.kind === 'root';
         const mx = (a.sx + b.sx) / 2;
@@ -337,6 +384,71 @@ export function SphericalTree3D({ domains, nodes, folders, onStartSocratic, onPr
         ctx.stroke();
       }
 
+      // Cross-folder / cross-domain semantic network arcs (dashed curves)
+      if (showNetwork && semanticEdges.length > 0) {
+        const colorByKey: Record<'mind' | 'leaf' | 'clay' | 'sun', string> = {
+          mind: C.mind,
+          leaf: C.leaf,
+          clay: C.clay,
+          sun: C.sunDark,
+        };
+        const seenPairs = new Set<string>();
+        for (const se of semanticEdges) {
+          const a = projMap.get(se.source_id);
+          const b = projMap.get(se.target_id);
+          if (!a || !b) continue;
+          const pairKey =
+            se.source_id < se.target_id ? `${se.source_id}|${se.target_id}` : `${se.target_id}|${se.source_id}`;
+          const isFocusedArc = focusId !== null && (se.source_id === focusId || se.target_id === focusId);
+          if (!isFocusedArc && seenPairs.has(pairKey)) continue;
+          seenPairs.add(pairKey);
+
+          const relMeta = getRelationMeta(se.relation_type);
+          const arcColor = colorByKey[relMeta.canvasColorKey] || C.mind;
+          const mx = (a.sx + b.sx) / 2;
+          const my = (a.sy + b.sy) / 2;
+          // Bow outward slightly away from center (cx, cy) so arcs gracefully wrap the sphere
+          const vx = mx - cx;
+          const vy = my - cy;
+          const vLen = Math.hypot(vx, vy) || 1;
+          const dist = Math.hypot(b.sx - a.sx, b.sy - a.sy);
+          const lift = Math.min(72, Math.max(22, dist * 0.24));
+          const qx = mx + (vx / vLen) * lift;
+          const qy = my + (vy / vLen) * lift;
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(a.sx, a.sy);
+          ctx.quadraticCurveTo(qx, qy, b.sx, b.sy);
+          ctx.setLineDash(isFocusedArc ? [6, 4] : [3, 5]);
+          if (isFocusedArc && !reduceMotion) {
+            ctx.lineDashOffset = -time * 20;
+          }
+          const baseAlpha = depthAlpha((a.depth + b.depth) / 2);
+          ctx.strokeStyle = isFocusedArc
+            ? withAlpha(arcColor, 0.92)
+            : withAlpha(arcColor, focusId && focusNeighborIds.size > 0 ? 0.08 : baseAlpha * 0.26);
+          ctx.lineWidth = isFocusedArc ? 2.3 : 1.15;
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Midpoint relation label for focused semantic arcs
+          if (isFocusedArc) {
+            const lx = 0.25 * a.sx + 0.5 * qx + 0.25 * b.sx;
+            const ly = 0.25 * a.sy + 0.5 * qy + 0.25 * b.sy;
+            ctx.font = `700 10.5px ${fontFamily}`;
+            ctx.textAlign = 'center';
+            ctx.lineJoin = 'round';
+            ctx.lineWidth = 4;
+            ctx.strokeStyle = withAlpha(C.paper, 0.94);
+            ctx.strokeText(relMeta.shortLabel, lx, ly - 3);
+            ctx.fillStyle = arcColor;
+            ctx.fillText(relMeta.shortLabel, lx, ly - 3);
+          }
+          ctx.restore();
+        }
+      }
+
       // Nodes back-to-front
       const sorted = Array.from(projMap.values()).sort((a, b) => a.depth - b.depth);
       projectedRef.current = sorted;
@@ -346,12 +458,16 @@ export function SphericalTree3D({ domains, nodes, folders, onStartSocratic, onPr
         const alpha = depthAlpha(depth);
         const isSelected = selectedNode?.id === node.id;
         const isHover = hoveredId === node.id;
+        const isSemanticNeighbor = focusNeighborIds.has(node.id);
         const r = Math.max(3.5, sr);
 
-        if (isSelected || isHover) {
+        if (isSelected || isHover || isSemanticNeighbor) {
           ctx.beginPath();
-          ctx.arc(sx, sy, r * 2.2, 0, Math.PI * 2);
-          ctx.fillStyle = withAlpha(node.kind === 'knowledge' ? C.mind : C.leaf, 0.16);
+          ctx.arc(sx, sy, r * (isSemanticNeighbor && !isSelected && !isHover ? 1.85 : 2.2), 0, Math.PI * 2);
+          ctx.fillStyle = withAlpha(
+            isSemanticNeighbor ? C.mind : node.kind === 'knowledge' ? C.mind : C.leaf,
+            isSemanticNeighbor ? 0.22 : 0.16,
+          );
           ctx.fill();
         }
 
@@ -406,7 +522,7 @@ export function SphericalTree3D({ domains, nodes, folders, onStartSocratic, onPr
 
         // Label with paper halo for readability
         const big = node.kind === 'root' || node.kind === 'domain';
-        const showLabel = big || node.kind === 'folder' || isHover || isSelected || scale > 1.05;
+        const showLabel = big || node.kind === 'folder' || isHover || isSelected || isSemanticNeighbor || scale > 1.05;
         if (showLabel) {
           const fontSize = Math.max(11, Math.min(15, Math.round((big ? 13 : 11.5) * scale)));
           ctx.font = `${big ? 800 : 600} ${fontSize}px ${fontFamily}`;
@@ -427,7 +543,7 @@ export function SphericalTree3D({ domains, nodes, folders, onStartSocratic, onPr
 
     animId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(animId);
-  }, [treeNodes, edges, autoRotate, hoveredId, selectedNode]);
+  }, [treeNodes, edges, semanticEdges, showNetwork, autoRotate, hoveredId, selectedNode]);
 
   const hitTest = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
@@ -459,8 +575,17 @@ export function SphericalTree3D({ domains, nodes, folders, onStartSocratic, onPr
             { value: 'all', label: '全部节点' },
             { value: 'knowledge', label: <><span className="h-2 w-2 rounded-full bg-mind-500" />知识类</> },
             { value: 'decision', label: <><span className="h-2 w-2 rounded-full bg-leaf-500" />决策类</> },
+            { value: 'summary', label: <><span className="h-2 w-2 rounded-full bg-sun-500" />总结</> },
           ]}
         />
+        <button
+          onClick={() => setShowNetwork((v) => !v)}
+          className={`btn btn-sm !bg-surface/90 ${showNetwork ? 'btn-soft-mind' : 'btn-outline'}`}
+          title="显示或隐藏卡片间的跨目录语义关联连线"
+        >
+          <Link2 className="h-3.5 w-3.5" />
+          语义网络 {semanticEdges.length > 0 ? `(${semanticEdges.length})` : ''}
+        </button>
         <button onClick={() => setAutoRotate((v) => !v)} className="btn btn-outline btn-sm !bg-surface/90">
           {autoRotate ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
           {autoRotate ? '暂停自转' : '自动旋转'}
@@ -487,6 +612,9 @@ export function SphericalTree3D({ domains, nodes, folders, onStartSocratic, onPr
         </span>
         <span className="flex items-center gap-1 text-clay-700">
           <span className="h-2.5 w-2.5 rounded-full bg-clay-500" />领域 / 目录
+        </span>
+        <span className="flex items-center gap-1 text-mind-700">
+          <span className="inline-block w-4 border-b-2 border-dashed border-mind-500" />语义关联网
         </span>
       </div>
 
@@ -568,23 +696,54 @@ export function SphericalTree3D({ domains, nodes, folders, onStartSocratic, onPr
             className="absolute top-4 right-4 bottom-4 z-20 flex w-80 max-w-[90%] flex-col rounded-3xl border border-line bg-surface/97 p-4 shadow-pop backdrop-blur"
           >
             <div className="mb-2 flex items-center justify-between">
-              <span className={`chip ${selectedNode.node_type === 'knowledge' ? 'chip-mind' : 'chip-leaf'}`}>
-                {selectedNode.node_type === 'knowledge' ? (
+              <span
+                className={`chip ${
+                  selectedNode.node_type === 'summary'
+                    ? 'chip-sun'
+                    : selectedNode.node_type === 'knowledge'
+                      ? 'chip-mind'
+                      : 'chip-leaf'
+                }`}
+              >
+                {selectedNode.node_type === 'summary' ? (
+                  <Layers className="h-3.5 w-3.5" />
+                ) : selectedNode.node_type === 'knowledge' ? (
                   <BookOpen className="h-3.5 w-3.5" />
                 ) : (
                   <Compass className="h-3.5 w-3.5" />
                 )}
-                {selectedNode.node_type === 'knowledge' ? '知识类' : '决策类'} · v{selectedNode.schema_version}
+                {selectedNode.node_type === 'summary'
+                  ? '总结卡片'
+                  : selectedNode.node_type === 'knowledge'
+                    ? '知识类'
+                    : '决策类'}
+                {selectedNode.node_type !== 'summary' && ` · v${selectedNode.schema_version}`}
               </span>
-              <button onClick={() => setSelectedNode(null)} className="icon-btn" aria-label="关闭">
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-1">
+                {onJumpToWorkbench && (
+                  <button
+                    onClick={() => onJumpToWorkbench(selectedNode.id)}
+                    className="btn btn-ghost btn-sm !px-2 !py-1 !text-xs"
+                    title="在工作台中打开并定位该卡片"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    工作台
+                  </button>
+                )}
+                <button onClick={() => setSelectedNode(null)} className="icon-btn" aria-label="关闭">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
             <div className="text-xs font-semibold text-ink-muted">{selectedNode.folder_path}</div>
             <div
               className={`mt-0.5 text-sm font-bold ${
-                selectedNode.node_type === 'knowledge' ? 'text-mind-700' : 'text-leaf-700'
+                selectedNode.node_type === 'summary'
+                  ? 'text-sun-700'
+                  : selectedNode.node_type === 'knowledge'
+                    ? 'text-mind-700'
+                    : 'text-leaf-700'
               }`}
             >
               {selectedNode.short_keyword}
@@ -593,20 +752,89 @@ export function SphericalTree3D({ domains, nodes, folders, onStartSocratic, onPr
 
             <div className="mt-3 flex-1 space-y-2.5 overflow-y-auto">
               <div className="rounded-2xl bg-paper-2 px-3 py-2">
-                <RichMarkdown content={selectedNode.atomic_claim} />
+                <RichMarkdown
+                  content={selectedNode.atomic_claim}
+                  anchorEdges={selectedOutgoing}
+                  nodesById={nodesById}
+                  onJumpToNode={(tid) => {
+                    const target = nodesById.get(tid);
+                    if (target) setSelectedNode(target);
+                  }}
+                />
               </div>
+
+              {(selectedOutgoing.length > 0 || selectedIncoming.length > 0) && (
+                <div className="space-y-2 rounded-2xl border border-dashed border-mind-200 bg-mind-50/40 p-2.5">
+                  <div className="flex items-center gap-1 text-xs font-extrabold text-mind-700">
+                    <Link2 className="h-3.5 w-3.5" />
+                    关联网络（点击直接在 3D 球聚焦）
+                  </div>
+                  {selectedOutgoing.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedOutgoing.map((edge) => (
+                        <CardEdgeChip
+                          key={edge.id}
+                          edge={edge}
+                          displayNode={nodesById.get(edge.target_id)}
+                          direction="outgoing"
+                          onJump={(tid) => {
+                            const target = nodesById.get(tid);
+                            if (target) setSelectedNode(target);
+                          }}
+                        />
+                      ))}
+                    </div>
+                  )}
+                  {selectedIncoming.length > 0 && (
+                    <div className="space-y-1 border-t border-line/70 pt-1.5">
+                      <div className="text-[11px] font-bold text-ink-muted">被引用 ({selectedIncoming.length})</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {selectedIncoming.map((edge) => (
+                          <CardEdgeChip
+                            key={edge.id}
+                            edge={edge}
+                            displayNode={nodesById.get(edge.source_id)}
+                            direction="incoming"
+                            onJump={(sid) => {
+                              const src = nodesById.get(sid);
+                              if (src) setSelectedNode(src);
+                            }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="space-y-2 rounded-2xl border border-line bg-paper p-3">
                 {Object.entries(selectedNode.payload).map(([k, v]) => (
                   <div key={k}>
                     <div className="eyebrow">{k}</div>
-                    <RichMarkdown content={typeof v === 'string' ? v : JSON.stringify(v)} />
+                    <RichMarkdown
+                      content={typeof v === 'string' ? v : JSON.stringify(v)}
+                      anchorEdges={selectedOutgoing}
+                      nodesById={nodesById}
+                      onJumpToNode={(tid) => {
+                        const target = nodesById.get(tid);
+                        if (target) setSelectedNode(target);
+                      }}
+                    />
                   </div>
                 ))}
               </div>
               {(selectedNode.rich_blocks || []).map((rb, idx) => (
                 <div key={idx} className="rounded-2xl border border-line bg-surface p-3">
                   <div className="mb-1 text-sm font-extrabold text-clay-700">{rb.title}</div>
-                  <RichMarkdown content={rb.markdown} />
+                  <RichMarkdown
+                    content={rb.markdown}
+                    anchorEdges={selectedOutgoing}
+                    nodesById={nodesById}
+                    onJumpToNode={(tid) => {
+                      const target = nodesById.get(tid);
+                      if (target) setSelectedNode(target);
+                    }}
+                  />
                 </div>
               ))}
             </div>

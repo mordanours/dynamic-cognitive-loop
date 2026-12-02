@@ -5,6 +5,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from app.agents.linker import upsert_node_edge
 from app.db.database import get_conn, new_id
 from app.db.md_mirror import export_node_markdown
 from app.services.llm_client import call_structured_llm
@@ -285,6 +286,46 @@ async def generate_folder_summary_card(
         node_dict["rich_blocks"] = assembled_blocks
         node_dict["attachments"] = []
         export_node_markdown(node_dict)
+
+        # 1. Link each source card title inside the summary card directly back to the original card
+        source_ids = [n["id"] for n in source_nodes]
+        for src in source_nodes:
+            src_rel = (src.get("folder_path") or f"{domain_slug}/核心认知").split("/", 1)[-1]
+            upsert_node_edge(
+                conn,
+                user_id=user_id,
+                source_id=node_id,
+                target_id=src["id"],
+                relation_type="summarizes",
+                anchor_text=src["title"],
+                rationale=f"原文收录自 /{src_rel}，点击直达原卡片",
+                origin="ai",
+            )
+
+        # 2. Inherit existing outgoing semantic links from source cards so dashed anchors shine verbatim in the summary
+        if source_ids:
+            placeholders = ",".join("?" for _ in source_ids)
+            inherited_rows = conn.execute(
+                f"""
+                SELECT target_id, relation_type, anchor_text, rationale
+                FROM node_edges
+                WHERE user_id = ? AND source_id IN ({placeholders})
+                """,
+                (user_id, *source_ids),
+            ).fetchall()
+            for ir in inherited_rows:
+                if ir["target_id"] == node_id:
+                    continue
+                upsert_node_edge(
+                    conn,
+                    user_id=user_id,
+                    source_id=node_id,
+                    target_id=ir["target_id"],
+                    relation_type=ir["relation_type"],
+                    anchor_text=ir["anchor_text"],
+                    rationale=ir["rationale"],
+                    origin="ai",
+                )
 
     return {
         "node": node_dict,

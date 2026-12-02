@@ -81,11 +81,15 @@ CREATE TABLE IF NOT EXISTS crystallized_nodes (
 );
 
 CREATE TABLE IF NOT EXISTS node_edges (
-    source_id       TEXT NOT NULL,
-    target_id       TEXT NOT NULL,
-    relation_type   TEXT NOT NULL,
-    created_at      DATETIME DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (source_id, target_id, relation_type)
+    id              TEXT PRIMARY KEY,
+    user_id         TEXT NOT NULL DEFAULT 'usr_default',
+    source_id       TEXT NOT NULL REFERENCES crystallized_nodes(id) ON DELETE CASCADE,
+    target_id       TEXT NOT NULL REFERENCES crystallized_nodes(id) ON DELETE CASCADE,
+    relation_type   TEXT NOT NULL DEFAULT 'explains',
+    anchor_text     TEXT NOT NULL DEFAULT '',
+    rationale       TEXT NOT NULL DEFAULT '',
+    origin          TEXT NOT NULL DEFAULT 'user',
+    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS action_experiments (

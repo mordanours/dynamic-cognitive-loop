@@ -1,3 +1,5 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { motion } from 'motion/react';
 import {
   Activity,
@@ -7,15 +9,17 @@ import {
   FolderInput,
   GraduationCap,
   Layers,
+  Link2,
   Loader2,
   Pencil,
   ShieldCheck,
   Target,
   Zap,
 } from 'lucide-react';
-import { ActionExperiment, CrystallizedNode } from '../api';
+import { ActionExperiment, CrystallizedNode, NodeEdge } from '../api';
 import { AuthImage } from './AuthImage';
-import { RichMarkdown } from './RichMarkdown';
+import { CardEdgeChip } from './CardLinkPopover';
+import { getUnmatchedOutgoingEdges, RichMarkdown } from './RichMarkdown';
 
 /* ------------------------------------------------------------------ */
 /* Meter: a small rounded bar that "grows"                             */
@@ -131,13 +135,19 @@ export function NodeCard({
   node,
   expanded,
   fresh,
+  highlighted = false,
   busy,
   disabled,
   folderPaths,
   currentRelPath,
+  outgoingEdges = [],
+  incomingEdges = [],
+  nodesById,
   onToggleExpand,
   onMove,
   onEdit,
+  onQuickLink,
+  onJumpToNode,
   onVerify,
   onSocratic,
   onPropose,
@@ -145,13 +155,19 @@ export function NodeCard({
   node: CrystallizedNode;
   expanded: boolean;
   fresh: boolean;
+  highlighted?: boolean;
   busy: boolean;
   disabled: boolean;
   folderPaths: string[];
   currentRelPath: string;
+  outgoingEdges?: NodeEdge[];
+  incomingEdges?: NodeEdge[];
+  nodesById?: Map<string, CrystallizedNode>;
   onToggleExpand: () => void;
   onMove: (path: string) => void;
   onEdit: () => void;
+  onQuickLink?: (sourceNode: CrystallizedNode, selectedText: string) => void;
+  onJumpToNode?: (targetId: string, fromNodeId: string) => void;
   onVerify: () => void;
   onSocratic: () => void;
   onPropose: () => void;
@@ -161,15 +177,69 @@ export function NodeCard({
   const chipClass = isSummary ? 'chip-sun' : isKnowledge ? 'chip-mind' : 'chip-leaf';
   const keywordClass = isSummary ? 'text-sun-700' : isKnowledge ? 'text-mind-700' : 'text-leaf-700';
   const meterTone = isSummary ? 'sun' : isKnowledge ? 'mind' : 'leaf';
+
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const [selPopup, setSelPopup] = useState<{ text: string; top: number; left: number } | null>(null);
+
+  const fallbackOutgoing = useMemo(
+    () => getUnmatchedOutgoingEdges(node, outgoingEdges),
+    [node, outgoingEdges],
+  );
+
+  useEffect(() => {
+    if (!selPopup) return;
+    const dismiss = () => setSelPopup(null);
+    window.addEventListener('scroll', dismiss, true);
+    window.addEventListener('mousedown', dismiss);
+    return () => {
+      window.removeEventListener('scroll', dismiss, true);
+      window.removeEventListener('mousedown', dismiss);
+    };
+  }, [selPopup]);
+
+  const handleBodyMouseUp = () => {
+    if (!onQuickLink || !bodyRef.current) return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) {
+      setSelPopup(null);
+      return;
+    }
+    const text = sel.toString().trim();
+    if (text.length < 1 || text.length > 120) {
+      setSelPopup(null);
+      return;
+    }
+    const anchorNode = sel.anchorNode;
+    if (!anchorNode || !bodyRef.current.contains(anchorNode)) {
+      setSelPopup(null);
+      return;
+    }
+    try {
+      const range = sel.getRangeAt(0);
+      const rect = range.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) return;
+      const left = Math.max(16, Math.min(rect.left + rect.width / 2, window.innerWidth - 96));
+      const top = Math.max(12, rect.top - 42);
+      setSelPopup({ text, top, left });
+    } catch {
+      setSelPopup(null);
+    }
+  };
+
+  const handleJump = (targetId: string) => {
+    onJumpToNode?.(targetId, node.id);
+  };
+
   return (
     <motion.article
+      id={`node-card-${node.id}`}
       layout
       initial={{ opacity: 0, y: 16, scale: 0.97 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, scale: 0.95, transition: { duration: 0.15 } }}
       transition={{ type: 'spring', stiffness: 260, damping: 26 }}
       className={`card relative overflow-hidden p-4 transition-shadow hover:shadow-lift sm:p-5 ${
-        fresh ? 'ring-4 ring-leaf-200' : ''
+        highlighted ? 'ring-4 ring-mind-300 shadow-lift' : fresh ? 'ring-4 ring-leaf-200' : ''
       }`}
     >
       {/* crystallize flash for freshly distilled cards */}
@@ -195,8 +265,21 @@ export function NodeCard({
             {isSummary ? '总结卡片 · 原文零删改' : isKnowledge ? '知识类' : '决策类'}
             {!isSummary && ` · v${node.schema_version}`}
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <Meter value={node.conversion_weight} label="效用" tone={meterTone} />
+            {onQuickLink && (
+              <button
+                onClick={() => onQuickLink(node, '')}
+                title="关联到其他卡片（也可在卡片正文中划词快速关联）"
+                className="btn btn-soft-mind btn-sm !px-2 !py-1"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">关联</span>
+                {outgoingEdges.length + incomingEdges.length > 0 && (
+                  <span className="tabular-nums">{outgoingEdges.length + incomingEdges.length}</span>
+                )}
+              </button>
+            )}
             <button
               onClick={onEdit}
               title="编辑、增删内容或删除该卡片"
@@ -224,16 +307,55 @@ export function NodeCard({
           </div>
         )}
 
-        <div className="mt-3 rounded-2xl bg-paper-2 px-3.5 py-2.5">
-          <RichMarkdown content={node.atomic_claim} />
+        <div ref={bodyRef} onMouseUp={handleBodyMouseUp}>
+          <div className="mt-3 rounded-2xl bg-paper-2 px-3.5 py-2.5">
+            <RichMarkdown
+              content={node.atomic_claim}
+              anchorEdges={outgoingEdges}
+              nodesById={nodesById}
+              onJumpToNode={handleJump}
+            />
+          </div>
+
+          {(node.rich_blocks || []).map((rb, idx) => (
+            <div key={idx} className="mt-3 rounded-2xl border border-line bg-surface p-3">
+              <div className="mb-1 text-sm font-extrabold text-clay-700">{rb.title}</div>
+              <RichMarkdown
+                content={rb.markdown}
+                anchorEdges={outgoingEdges}
+                nodesById={nodesById}
+                onJumpToNode={handleJump}
+              />
+            </div>
+          ))}
         </div>
 
-        {(node.rich_blocks || []).map((rb, idx) => (
-          <div key={idx} className="mt-3 rounded-2xl border border-line bg-surface p-3">
-            <div className="mb-1 text-sm font-extrabold text-clay-700">{rb.title}</div>
-            <RichMarkdown content={rb.markdown} />
-          </div>
-        ))}
+        {selPopup &&
+          onQuickLink &&
+          createPortal(
+            <button
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const picked = selPopup.text;
+                setSelPopup(null);
+                window.getSelection()?.removeAllRanges();
+                onQuickLink(node, picked);
+              }}
+              style={{
+                position: 'fixed',
+                top: `${selPopup.top}px`,
+                left: `${selPopup.left}px`,
+                transform: 'translateX(-50%)',
+              }}
+              className="btn btn-mind btn-press btn-sm z-[75] shadow-pop"
+            >
+              <Link2 className="h-3.5 w-3.5" />
+              关联到卡片
+            </button>,
+            document.body,
+          )}
 
         {(node.attachments || []).length > 0 && (
           <div className="mt-3 flex flex-wrap gap-2">
@@ -276,11 +398,49 @@ export function NodeCard({
             {Object.entries(node.payload).map(([k, v]) => (
               <div key={k}>
                 <div className="eyebrow mb-0.5">{k}</div>
-                <RichMarkdown content={formatPayloadValue(v)} />
+                <RichMarkdown
+                  content={formatPayloadValue(v)}
+                  anchorEdges={outgoingEdges}
+                  nodesById={nodesById}
+                  onJumpToNode={handleJump}
+                />
               </div>
             ))}
           </div>
         </motion.div>
+
+        {(fallbackOutgoing.length > 0 || incomingEdges.length > 0) && (
+          <div className="mt-3 space-y-2 rounded-2xl border border-dashed border-line-strong bg-paper/70 px-3 py-2.5">
+            {fallbackOutgoing.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-bold text-ink-muted">关联卡片：</span>
+                {fallbackOutgoing.map((edge) => (
+                  <CardEdgeChip
+                    key={edge.id}
+                    edge={edge}
+                    displayNode={nodesById?.get(edge.target_id)}
+                    direction="outgoing"
+                    onJump={handleJump}
+                  />
+                ))}
+              </div>
+            )}
+            {incomingEdges.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-bold text-ink-muted">被引用 ({incomingEdges.length})：</span>
+                {incomingEdges.map((edge) => (
+                  <CardEdgeChip
+                    key={edge.id}
+                    edge={edge}
+                    displayNode={nodesById?.get(edge.source_id)}
+                    direction="incoming"
+                    onJump={handleJump}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3.5">
           <Meter value={node.confidence} label="可信度" tone="sun" />

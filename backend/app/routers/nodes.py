@@ -7,6 +7,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.agents.distiller import distill_stream_item
+from app.agents.linker import (
+    VALID_RELATION_TYPES,
+    discover_domain_links,
+    find_valid_anchor,
+    upsert_node_edge,
+)
 from app.agents.summarizer import generate_folder_summary_card
 from app.db.database import get_conn, new_id
 from app.db.md_mirror import delete_node_markdown, export_node_markdown
@@ -24,6 +30,26 @@ class DistillRequest(BaseModel):
 class SummarizeFolderRequest(BaseModel):
     domain_slug: str
     folder_path: str | None = None
+
+
+class DiscoverLinksRequest(BaseModel):
+    domain_slug: str
+    folder_path: str | None = None
+
+
+class CreateEdgeRequest(BaseModel):
+    source_id: str = Field(..., min_length=2, max_length=64)
+    target_id: str = Field(..., min_length=2, max_length=64)
+    relation_type: str = Field("explains", max_length=32)
+    anchor_text: str = Field("", max_length=120)
+    rationale: str = Field("", max_length=240)
+
+
+class UpdateEdgeRequest(BaseModel):
+    target_id: str | None = Field(None, min_length=2, max_length=64)
+    relation_type: str | None = Field(None, max_length=32)
+    anchor_text: str | None = Field(None, max_length=120)
+    rationale: str | None = Field(None, max_length=240)
 
 
 class CreateFolderRequest(BaseModel):
@@ -362,6 +388,205 @@ def rename_folder(
                 (new_prefix + "/", old_prefix + "/", user_id, old_prefix + "/%"),
             )
     return {"domain_slug": req.domain_slug, "old_name": old_clean, "new_name": new_clean}
+
+
+@router.get("/edges")
+def list_node_edges(
+    domain_slug: str | None = None,
+    node_id: str | None = None,
+    current_user: dict = Depends(get_current_user),
+) -> list[dict]:
+    user_id = current_user["id"]
+    with get_conn() as conn:
+        clauses = ["e.user_id = ?"]
+        params: list[str] = [user_id]
+        if domain_slug:
+            clauses.append("(s.domain_slug = ? OR t.domain_slug = ?)")
+            params.extend([domain_slug, domain_slug])
+        if node_id:
+            clauses.append("(e.source_id = ? OR e.target_id = ?)")
+            params.extend([node_id, node_id])
+        where_sql = " WHERE " + " AND ".join(clauses)
+        rows = conn.execute(
+            f"""
+            SELECT e.*,
+                   s.title AS source_title,
+                   s.short_keyword AS source_keyword,
+                   s.domain_slug AS source_domain,
+                   s.folder_path AS source_folder,
+                   t.title AS target_title,
+                   t.short_keyword AS target_keyword,
+                   t.domain_slug AS target_domain,
+                   t.folder_path AS target_folder,
+                   t.node_type AS target_type
+            FROM node_edges e
+            JOIN crystallized_nodes s ON e.source_id = s.id AND s.status NOT IN ('merged', 'deprecated')
+            JOIN crystallized_nodes t ON e.target_id = t.id AND t.status NOT IN ('merged', 'deprecated')
+            {where_sql}
+            ORDER BY e.created_at DESC
+            """,
+            tuple(params),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.post("/edges")
+def create_node_edge(
+    req: CreateEdgeRequest,
+    current_user: dict = Depends(get_current_user),
+) -> dict:
+    user_id = current_user["id"]
+    if req.source_id == req.target_id:
+        raise HTTPException(status_code=400, detail="不能将卡片关联到自身")
+    rel = req.relation_type if req.relation_type in VALID_RELATION_TYPES else "explains"
+
+    with get_conn() as conn:
+        src = conn.execute(
+            "SELECT * FROM crystallized_nodes WHERE id = ? AND user_id = ?",
+            (req.source_id, user_id),
+        ).fetchone()
+        tgt = conn.execute(
+            "SELECT * FROM crystallized_nodes WHERE id = ? AND user_id = ?",
+            (req.target_id, user_id),
+        ).fetchone()
+        if not src or not tgt:
+            raise HTTPException(status_code=404, detail="未找到源卡片或目标卡片")
+
+        # Keep user's chosen anchor_text verbatim (snapping case/whitespace if it matches)
+        raw_anchor = req.anchor_text.strip()
+        snapped = find_valid_anchor(dict(src), raw_anchor) if raw_anchor else ""
+        final_anchor = snapped or raw_anchor
+
+        created = upsert_node_edge(
+            conn,
+            user_id=user_id,
+            source_id=req.source_id,
+            target_id=req.target_id,
+            relation_type=rel,
+            anchor_text=final_anchor,
+            rationale=req.rationale,
+            origin="user",
+        )
+        if not created:
+            raise HTTPException(status_code=400, detail="相同的卡片与锚点关联已存在")
+
+        row = conn.execute(
+            """
+            SELECT e.*,
+                   s.title AS source_title,
+                   s.short_keyword AS source_keyword,
+                   s.domain_slug AS source_domain,
+                   s.folder_path AS source_folder,
+                   t.title AS target_title,
+                   t.short_keyword AS target_keyword,
+                   t.domain_slug AS target_domain,
+                   t.folder_path AS target_folder,
+                   t.node_type AS target_type
+            FROM node_edges e
+            JOIN crystallized_nodes s ON e.source_id = s.id
+            JOIN crystallized_nodes t ON e.target_id = t.id
+            WHERE e.id = ?
+            """,
+            (created["id"],),
+        ).fetchone()
+    return dict(row)
+
+
+@router.patch("/edges/{edge_id}")
+def update_node_edge(
+    edge_id: str,
+    req: UpdateEdgeRequest,
+    current_user: dict = Depends(get_current_user),
+) -> dict:
+    user_id = current_user["id"]
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT * FROM node_edges WHERE id = ? AND user_id = ?",
+            (edge_id, user_id),
+        ).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="未找到该关联记录")
+
+        next_target = req.target_id if req.target_id is not None else existing["target_id"]
+        if next_target == existing["source_id"]:
+            raise HTTPException(status_code=400, detail="不能将卡片关联到自身")
+        tgt_exists = conn.execute(
+            "SELECT id FROM crystallized_nodes WHERE id = ? AND user_id = ?",
+            (next_target, user_id),
+        ).fetchone()
+        if not tgt_exists:
+            raise HTTPException(status_code=404, detail="未找到目标卡片")
+
+        next_rel = (
+            req.relation_type
+            if (req.relation_type and req.relation_type in VALID_RELATION_TYPES)
+            else existing["relation_type"]
+        )
+        next_anchor = req.anchor_text.strip() if req.anchor_text is not None else existing["anchor_text"]
+        next_rationale = req.rationale.strip() if req.rationale is not None else existing["rationale"]
+
+        conn.execute(
+            """
+            UPDATE node_edges
+            SET target_id = ?, relation_type = ?, anchor_text = ?, rationale = ?, origin = 'user'
+            WHERE id = ? AND user_id = ?
+            """,
+            (next_target, next_rel, next_anchor, next_rationale, edge_id, user_id),
+        )
+        row = conn.execute(
+            """
+            SELECT e.*,
+                   s.title AS source_title,
+                   s.short_keyword AS source_keyword,
+                   s.domain_slug AS source_domain,
+                   s.folder_path AS source_folder,
+                   t.title AS target_title,
+                   t.short_keyword AS target_keyword,
+                   t.domain_slug AS target_domain,
+                   t.folder_path AS target_folder,
+                   t.node_type AS target_type
+            FROM node_edges e
+            JOIN crystallized_nodes s ON e.source_id = s.id
+            JOIN crystallized_nodes t ON e.target_id = t.id
+            WHERE e.id = ?
+            """,
+            (edge_id,),
+        ).fetchone()
+    return dict(row)
+
+
+@router.delete("/edges/{edge_id}")
+def delete_node_edge(
+    edge_id: str,
+    current_user: dict = Depends(get_current_user),
+) -> dict:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM node_edges WHERE id = ? AND user_id = ?",
+            (edge_id, current_user["id"]),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="未找到该关联记录")
+    return {"deleted": edge_id}
+
+
+@router.post("/discover-links")
+async def discover_links_endpoint(
+    req: DiscoverLinksRequest,
+    current_user: dict = Depends(get_current_user),
+) -> dict:
+    try:
+        return await discover_domain_links(
+            domain_slug=req.domain_slug,
+            folder_path=req.folder_path,
+            user_id=current_user["id"],
+        )
+    except LLMConfigError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"发现语义关联失败: {exc}") from exc
 
 
 @router.patch("/{node_id}/folder")

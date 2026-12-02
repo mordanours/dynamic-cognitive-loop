@@ -6,6 +6,7 @@ from typing import Any, Literal
 import jsonschema
 from pydantic import BaseModel, Field
 
+from app.agents.linker import find_valid_anchor, upsert_node_edge
 from app.db.database import estimate_tokens, get_conn, new_id
 from app.db.md_mirror import export_node_markdown
 from app.services.llm_client import call_structured_llm
@@ -14,6 +15,34 @@ from app.services.llm_client import call_structured_llm
 class RichBlock(BaseModel):
     title: str = Field(..., min_length=1, max_length=60, description="数据块/表格标题")
     markdown: str = Field(..., min_length=3, description="保留原文本中的 GFM Markdown 表格、清单或公式")
+
+
+class SuggestedLinkDraft(BaseModel):
+    target_node_id: str = Field(
+        ...,
+        min_length=2,
+        max_length=64,
+        description="关联目标卡片ID：填已有卡片列表中的真实 id（如 node_xxx），或同批新生成卡片序号 'batch:0' / 'batch:1' / 'batch:2'",
+    )
+    direction: Literal["outgoing", "incoming"] = Field(
+        default="outgoing",
+        description="outgoing 表示当前新卡片正文/公式指向目标卡片；incoming 表示目标老卡片正文/公式指向当前新卡片（如新卡片刚好解释了老卡片里的某个公式）",
+    )
+    anchor_text: str = Field(
+        ...,
+        min_length=1,
+        max_length=120,
+        description="必须在源卡片（outgoing 为当前新卡，incoming 为目标老卡）正文或公式中原样出现的精确词句或 LaTeX 公式片段",
+    )
+    relation_type: Literal[
+        "explains",
+        "formula_def",
+        "same_concept",
+        "extends",
+        "supports",
+        "contrasts",
+    ] = Field(default="explains")
+    rationale: str = Field(..., min_length=2, max_length=120, description="一句话说明关联原因")
 
 
 class DistilledNodeDraft(BaseModel):
@@ -40,6 +69,11 @@ class DistilledNodeDraft(BaseModel):
         default_factory=list,
         max_length=3,
         description="若原文包含数据对比表、参数表、结构化清单或公式，必须在此以 GFM Markdown 表格/列表完整保留，不要丢失数据",
+    )
+    suggested_links: list[SuggestedLinkDraft] = Field(
+        default_factory=list,
+        max_length=4,
+        description="自动发现的当前领域跨目录卡片语义关联（公式解释、同源概念、类属延伸、决策依据等），宁缺毋滥",
     )
     confidence: float = Field(default=0.65, ge=0.1, le=1.0)
 
@@ -89,14 +123,15 @@ async def distill_stream_item(
         ).fetchone()
         profile = json.loads(profile_row["profile_json"]) if profile_row else {}
 
-        # Fetch existing active nodes & user custom folders for consistency
+        # Fetch existing active nodes across all folders in target_domain for dedup + cross-folder semantic linking
         existing_rows = conn.execute(
             """
-            SELECT folder_path, short_keyword, title, atomic_claim
+            SELECT *
             FROM crystallized_nodes
             WHERE user_id = ? AND domain_slug = ? AND status = 'active'
+              AND node_type IN ('knowledge', 'decision')
             ORDER BY conversion_weight DESC, created_at DESC
-            LIMIT 15
+            LIMIT 30
             """,
             (user_id, target_domain),
         ).fetchall()
@@ -107,7 +142,18 @@ async def distill_stream_item(
 
     target_json_schema = json.loads(schema_row["json_schema"])
     absorption = profile.get("absorption_modality_weights", {})
-    existing_context = [dict(r) for r in existing_rows]
+    existing_full_by_id = {r["id"]: dict(r) for r in existing_rows}
+    existing_context = [
+        {
+            "id": r["id"],
+            "node_type": r["node_type"],
+            "folder_path": r["folder_path"],
+            "short_keyword": r["short_keyword"],
+            "title": r["title"],
+            "atomic_claim": r["atomic_claim"],
+        }
+        for r in existing_rows
+    ]
     folder_by_id = {r["id"]: r["folder_name"] for r in folder_rows}
     user_folders = []
     for r in folder_rows:
@@ -130,7 +176,8 @@ async def distill_stream_item(
         "5. 【防重复规则】：参考下方该领域已有结晶，严禁提取与已有卡片高度同义重复的内容；若对话包含已有观点的深化补充，请提炼其新增的差异化维度。\n"
         f"已有结晶参考：{json.dumps(existing_context, ensure_ascii=False)}\n"
         "6. 【表格与数据保留】：若原始文本中包含对比表格、关键指标数据、步骤清单或公式，必须在 rich_blocks 中用标准 GFM Markdown 表格/列表完整保留，不可被丢弃或压扁。\n"
-        "7. 每条 node 的 payload 字段必须严格满足以下领域 JSON Schema（字段名、类型、必填项完全一致）：\n"
+        "7. 【当前领域内跨目录自动建链】：对照上方已有结晶列表（含真实 id）以及本次同时生成的其他新卡片（可用 'batch:0'、'batch:1' 引用），若新卡片正文/公式中提及了某概念/公式/前提且另一张卡片正好解释它、与其同源或呈类属关系，请在 suggested_links 中标注关联；anchor_text 必须原样逐字取自源卡片正文或公式（2~35字或关键 LaTeX 片段）。若新卡片刚好解释了某张已有老卡片中的公式/概念，可将 direction 设为 'incoming'（anchor_text 取自该老卡片）。每张卡片最多 4 条高价值关联，没有明确关联可留空。\n"
+        "8. 每条 node 的 payload 字段必须严格满足以下领域 JSON Schema（字段名、类型、必填项完全一致）：\n"
         f"{json.dumps(target_json_schema, ensure_ascii=False)}"
     )
 
@@ -214,6 +261,48 @@ async def distill_stream_item(
             (stream_id, user_id),
         )
 
+        # Create validated semantic links (both against existing domain cards & within this batch)
+        created_edges: list[dict[str, Any]] = []
+        all_domain_nodes = {**existing_full_by_id, **{n["id"]: n for n in created_nodes}}
+        for idx, draft in enumerate(result.nodes):
+            new_node = created_nodes[idx]
+            for link in draft.suggested_links:
+                raw_target = link.target_node_id.strip()
+                if raw_target.startswith("batch:"):
+                    try:
+                        b_idx = int(raw_target.split(":", 1)[1])
+                        if 0 <= b_idx < len(created_nodes) and b_idx != idx:
+                            resolved_target_id = created_nodes[b_idx]["id"]
+                        else:
+                            continue
+                    except ValueError:
+                        continue
+                else:
+                    resolved_target_id = raw_target
+
+                if resolved_target_id not in all_domain_nodes or resolved_target_id == new_node["id"]:
+                    continue
+
+                if link.direction == "incoming":
+                    src_id, tgt_id = resolved_target_id, new_node["id"]
+                else:
+                    src_id, tgt_id = new_node["id"], resolved_target_id
+
+                src_node = all_domain_nodes[src_id]
+                valid_anchor = find_valid_anchor(src_node, link.anchor_text)
+                edge = upsert_node_edge(
+                    conn,
+                    user_id=user_id,
+                    source_id=src_id,
+                    target_id=tgt_id,
+                    relation_type=link.relation_type,
+                    anchor_text=valid_anchor,
+                    rationale=link.rationale,
+                    origin="ai",
+                )
+                if edge:
+                    created_edges.append(edge)
+
     return {
         "stream_id": stream_id,
         "domain_slug": target_domain,
@@ -221,4 +310,5 @@ async def distill_stream_item(
         "discarded_noise_summary": result.discarded_noise_summary,
         "compression_ratio": compression_ratio,
         "nodes": created_nodes,
+        "edges_created": len(created_edges),
     }

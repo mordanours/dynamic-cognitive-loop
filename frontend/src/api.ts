@@ -2,6 +2,35 @@ export type DomainSlug = string;
 export type NodeType = 'knowledge' | 'decision' | 'summary';
 export type Bandwidth = 'low' | 'medium' | 'high';
 export type ProviderType = 'deepseek' | 'openai_compatible' | 'local';
+export type EdgeRelationType =
+  | 'explains'
+  | 'formula_def'
+  | 'same_concept'
+  | 'extends'
+  | 'supports'
+  | 'contrasts'
+  | 'summarizes';
+
+export interface NodeEdge {
+  id: string;
+  user_id?: string;
+  source_id: string;
+  target_id: string;
+  relation_type: EdgeRelationType;
+  anchor_text: string;
+  rationale: string;
+  origin: 'ai' | 'user';
+  created_at: string;
+  source_title?: string;
+  source_keyword?: string;
+  source_domain?: string;
+  source_folder?: string;
+  target_title?: string;
+  target_keyword?: string;
+  target_domain?: string;
+  target_folder?: string;
+  target_type?: NodeType;
+}
 
 export interface UserDomain {
   id: string;
@@ -356,6 +385,46 @@ export const api = {
   deleteNode: (node_id: string) =>
     req<{ deleted: string }>(`/api/nodes/${node_id}`, {
       method: 'DELETE',
+    }),
+  listEdges: (domain_slug?: DomainSlug, node_id?: string) => {
+    const qs = new URLSearchParams();
+    if (domain_slug) qs.set('domain_slug', domain_slug);
+    if (node_id) qs.set('node_id', node_id);
+    const q = qs.toString();
+    return req<NodeEdge[]>(q ? `/api/nodes/edges?${q}` : '/api/nodes/edges');
+  },
+  createEdge: (payload: {
+    source_id: string;
+    target_id: string;
+    relation_type: EdgeRelationType;
+    anchor_text?: string;
+    rationale?: string;
+  }) =>
+    req<NodeEdge>('/api/nodes/edges', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateEdge: (
+    edge_id: string,
+    payload: {
+      target_id?: string;
+      relation_type?: EdgeRelationType;
+      anchor_text?: string;
+      rationale?: string;
+    },
+  ) =>
+    req<NodeEdge>(`/api/nodes/edges/${edge_id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteEdge: (edge_id: string) =>
+    req<{ deleted: string }>(`/api/nodes/edges/${edge_id}`, {
+      method: 'DELETE',
+    }),
+  discoverLinks: (domain_slug: DomainSlug, folder_path?: string | null) =>
+    req<{ domain_slug: string; created_count: number; edges: NodeEdge[] }>('/api/nodes/discover-links', {
+      method: 'POST',
+      body: JSON.stringify({ domain_slug, folder_path: folder_path || null }),
     }),
   listActions: () => req<ActionExperiment[]>('/api/actions'),
   proposeAction: (node_id: string) =>
