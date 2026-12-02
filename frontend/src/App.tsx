@@ -9,8 +9,10 @@ import {
   FolderPlus,
   Globe,
   GraduationCap,
+  Layers,
   LayoutGrid,
   Leaf,
+  Loader2,
   LogOut,
   Moon,
   Pencil,
@@ -204,6 +206,26 @@ export function App() {
     }
   };
 
+  const handleSummarizeFolder = async () => {
+    if (!selectedDomain) return;
+    setBusyId('summarize_folder');
+    setBanner(null);
+    try {
+      const res = await api.summarizeFolder(selectedDomain, selectedFolderPath);
+      await refreshAll();
+      setSelectedFolderPath(res.target_folder);
+      setTypeFilter('all');
+      setBanner({
+        type: 'ok',
+        text: `已将 ${res.source_count} 张卡片按 ${res.sections_count} 个逻辑分区原文汇总，并保存至固定目录「/${res.target_folder}」`,
+      });
+    } catch (e) {
+      setBanner({ type: 'err', text: (e as Error).message });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const activeActions = useMemo(
     () => actions.filter((a) => a.status === 'active' || a.status === 'proposed'),
     [actions],
@@ -252,7 +274,8 @@ export function App() {
 
   const filteredNodes = useMemo(() => {
     return domainNodes.filter((n) => {
-      const normalizedType: NodeType = n.node_type === 'knowledge' ? 'knowledge' : 'decision';
+      const normalizedType: NodeType =
+        n.node_type === 'summary' ? 'summary' : n.node_type === 'knowledge' ? 'knowledge' : 'decision';
       if (typeFilter !== 'all' && normalizedType !== typeFilter) return false;
       if (selectedFolderPath) {
         const rel = (n.folder_path || `${n.domain_slug}/核心认知`).split('/').slice(1).join('/') || '核心认知';
@@ -734,22 +757,43 @@ export function App() {
                   )}
                 </div>
 
-                <Segmented
-                  group="type-filter"
-                  value={typeFilter}
-                  onChange={setTypeFilter}
-                  options={[
-                    { value: 'all', label: '全部' },
-                    {
-                      value: 'knowledge',
-                      label: <><span className="h-2 w-2 rounded-full bg-mind-500" />知识 (名词)</>,
-                    },
-                    {
-                      value: 'decision',
-                      label: <><span className="h-2 w-2 rounded-full bg-leaf-500" />决策 (动词)</>,
-                    },
-                  ]}
-                />
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedFolderPath !== '核心认知/总结卡片' && (
+                    <button
+                      onClick={handleSummarizeFolder}
+                      disabled={busyId !== null}
+                      title="将当前目录下所有决策类与知识/方法类卡片做结构编排并原文零删改汇总"
+                      className="btn btn-sun btn-press btn-sm"
+                    >
+                      {busyId === 'summarize_folder' ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Layers className="h-3.5 w-3.5" />
+                      )}
+                      生成目录总结卡
+                    </button>
+                  )}
+                  <Segmented
+                    group="type-filter"
+                    value={typeFilter}
+                    onChange={setTypeFilter}
+                    options={[
+                      { value: 'all', label: '全部' },
+                      {
+                        value: 'knowledge',
+                        label: <><span className="h-2 w-2 rounded-full bg-mind-500" />知识</>,
+                      },
+                      {
+                        value: 'decision',
+                        label: <><span className="h-2 w-2 rounded-full bg-leaf-500" />决策</>,
+                      },
+                      {
+                        value: 'summary',
+                        label: <><span className="h-2 w-2 rounded-full bg-sun-500" />总结</>,
+                      },
+                    ]}
+                  />
+                </div>
               </div>
 
               {/* Architect Panel */}
@@ -881,23 +925,30 @@ export function App() {
                                   className={`${folderRowClass(selectedFolderPath === l2.fullRel)} !py-1.5`}
                                 >
                                   <span className="flex min-w-0 items-center gap-1.5">
-                                    <Leaf className="h-3.5 w-3.5 shrink-0 text-leaf-400" />
+                                    {l2.is_system === 1 ? (
+                                      <Layers className="h-3.5 w-3.5 shrink-0 text-sun-600" />
+                                    ) : (
+                                      <Leaf className="h-3.5 w-3.5 shrink-0 text-leaf-400" />
+                                    )}
                                     <span className="truncate">{l2.folder_name}</span>
+                                    {l2.is_system === 1 && <span className="chip chip-muted !px-1.5 !py-0 !text-xs">固定</span>}
                                   </span>
                                   <span className="text-xs font-bold text-ink-muted tabular-nums">{l2.count}</span>
                                 </button>
-                                <button
-                                  title="重命名二级目录"
-                                  onClick={async () => {
-                                    const next = window.prompt(`重命名「${l2.folder_name}」为：`, l2.folder_name);
-                                    if (!next || next.trim() === l2.folder_name) return;
-                                    await api.renameFolder(selectedDomain, l2.folder_name, next.trim(), l2.id);
-                                    await refreshAll();
-                                  }}
-                                  className="icon-btn !p-1.5 opacity-50 group-hover:opacity-100"
-                                >
-                                  <Pencil className="h-3 w-3" />
-                                </button>
+                                {l2.is_system !== 1 && (
+                                  <button
+                                    title="重命名二级目录"
+                                    onClick={async () => {
+                                      const next = window.prompt(`重命名「${l2.folder_name}」为：`, l2.folder_name);
+                                      if (!next || next.trim() === l2.folder_name) return;
+                                      await api.renameFolder(selectedDomain, l2.folder_name, next.trim(), l2.id);
+                                      await refreshAll();
+                                    }}
+                                    className="icon-btn !p-1.5 opacity-50 group-hover:opacity-100"
+                                  >
+                                    <Pencil className="h-3 w-3" />
+                                  </button>
+                                )}
                               </div>
                             ))}
                           </div>

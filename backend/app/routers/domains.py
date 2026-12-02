@@ -87,13 +87,21 @@ def create_domain(
             """,
             (dom_id, user_id, slug, clean_name, req.description.strip(), req.color),
         )
-        # Seed fixed '核心认知' Level-1 folder
+        # Seed fixed '核心认知' Level-1 folder and fixed '总结卡片' Level-2 folder
+        core_fld_id = new_id("fld")
         conn.execute(
             """
             INSERT OR IGNORE INTO domain_folders (id, user_id, domain_slug, folder_name, parent_id, is_system)
             VALUES (?, ?, ?, '核心认知', NULL, 1)
             """,
-            (new_id("fld"), user_id, slug),
+            (core_fld_id, user_id, slug),
+        )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO domain_folders (id, user_id, domain_slug, folder_name, parent_id, is_system)
+            VALUES (?, ?, ?, '总结卡片', ?, 1)
+            """,
+            (new_id("fld"), user_id, slug, core_fld_id),
         )
         # Seed starter L1 schema for the new domain
         conn.execute(

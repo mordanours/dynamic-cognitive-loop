@@ -140,6 +140,27 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         )
         conn.execute("DELETE FROM user_profile WHERE id = 'default'")
 
+    # Backfill fixed level-2 '总结卡片' folder under every '核心认知' folder
+    core_folders = conn.execute(
+        "SELECT id, user_id, domain_slug FROM domain_folders WHERE folder_name = '核心认知' AND parent_id IS NULL"
+    ).fetchall()
+    for cf in core_folders:
+        exists_sum = conn.execute(
+            """
+            SELECT id FROM domain_folders
+            WHERE user_id = ? AND domain_slug = ? AND parent_id = ? AND folder_name = '总结卡片'
+            """,
+            (cf["user_id"], cf["domain_slug"], cf["id"]),
+        ).fetchone()
+        if not exists_sum:
+            conn.execute(
+                """
+                INSERT INTO domain_folders (id, user_id, domain_slug, folder_name, parent_id, is_system)
+                VALUES (?, ?, ?, '总结卡片', ?, 1)
+                """,
+                (new_id("fld"), cf["user_id"], cf["domain_slug"], cf["id"]),
+            )
+
     # Backfill empty folder_path / short_keyword
     conn.execute(
         """
@@ -216,6 +237,18 @@ def seed_user_defaults(conn: sqlite3.Connection, user_id: str) -> None:
             VALUES (?, ?, ?, '核心认知', NULL, 1)
             """,
             (fld_id, user_id, domain_slug),
+        )
+        sum_fld_id = (
+            f"fld_{domain_slug}_summary"
+            if user_id == "usr_default"
+            else f"fld_{domain_slug}_summary_{user_id}"
+        )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO domain_folders (id, user_id, domain_slug, folder_name, parent_id, is_system)
+            VALUES (?, ?, ?, '总结卡片', ?, 1)
+            """,
+            (sum_fld_id, user_id, domain_slug, fld_id),
         )
 
 

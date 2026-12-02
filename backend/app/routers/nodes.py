@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.agents.distiller import distill_stream_item
+from app.agents.summarizer import generate_folder_summary_card
 from app.db.database import get_conn, new_id
 from app.db.md_mirror import export_node_markdown
 from app.services.auth import get_current_user
@@ -17,6 +18,11 @@ router = APIRouter(prefix="/api/nodes", tags=["nodes"])
 class DistillRequest(BaseModel):
     stream_id: str
     domain_slug: str | None = None
+
+
+class SummarizeFolderRequest(BaseModel):
+    domain_slug: str
+    folder_path: str | None = None
 
 
 class CreateFolderRequest(BaseModel):
@@ -51,6 +57,25 @@ async def distill_endpoint(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"降维提炼失败: {exc}") from exc
+
+
+@router.post("/summarize-folder")
+async def summarize_folder_endpoint(
+    req: SummarizeFolderRequest,
+    current_user: dict = Depends(get_current_user),
+) -> dict:
+    try:
+        return await generate_folder_summary_card(
+            domain_slug=req.domain_slug,
+            folder_path=req.folder_path,
+            user_id=current_user["id"],
+        )
+    except LLMConfigError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"生成目录总结卡片失败: {exc}") from exc
 
 
 @router.get("")

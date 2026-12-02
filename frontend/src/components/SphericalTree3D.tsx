@@ -16,7 +16,7 @@ interface Props {
 interface TreeNode3D {
   id: string;
   label: string;
-  kind: 'root' | 'domain' | 'folder' | 'knowledge' | 'decision';
+  kind: 'root' | 'domain' | 'folder' | 'knowledge' | 'decision' | 'summary';
   x: number;
   y: number;
   z: number;
@@ -123,7 +123,8 @@ export function SphericalTree3D({ domains, nodes, folders, onStartSocratic, onPr
     list.push({ id: 'root', label: '认知中枢', kind: 'root', x: 0, y: 0, z: 0, radius: 14 });
 
     const filtered = nodes.filter((n) => {
-      const nt: NodeType = n.node_type === 'knowledge' ? 'knowledge' : 'decision';
+      const nt: NodeType =
+        n.node_type === 'summary' ? 'summary' : n.node_type === 'knowledge' ? 'knowledge' : 'decision';
       return typeFilter === 'all' || nt === typeFilter;
     });
 
@@ -169,11 +170,12 @@ export function SphericalTree3D({ domains, nodes, folders, onStartSocratic, onPr
 
         leafNodes.forEach((leaf, lIdx) => {
           const [lx, ly, lz] = sphericalOffset(fx, fy, fz, lIdx, leafNodes.length, 290, 0.42);
-          const isK = leaf.node_type === 'knowledge';
+          const leafKind: TreeNode3D['kind'] =
+            leaf.node_type === 'summary' ? 'summary' : leaf.node_type === 'knowledge' ? 'knowledge' : 'decision';
           list.push({
             id: leaf.id,
             label: leaf.short_keyword || leaf.title.slice(0, 12),
-            kind: isK ? 'knowledge' : 'decision',
+            kind: leafKind,
             x: lx,
             y: ly,
             z: lz,
@@ -295,7 +297,7 @@ export function SphericalTree3D({ domains, nodes, folders, onStartSocratic, onPr
         // gentle wind sway on outer nodes (screen-space, deterministic per id)
         let swayX = 0;
         let swayY = 0;
-        if (!reduceMotion && (n.kind === 'knowledge' || n.kind === 'decision' || n.kind === 'folder')) {
+        if (!reduceMotion && (n.kind === 'knowledge' || n.kind === 'decision' || n.kind === 'summary' || n.kind === 'folder')) {
           const seed = (n.id.charCodeAt(0) + n.id.charCodeAt(n.id.length - 1)) % 17;
           const amp = n.kind === 'folder' ? 1.2 : hoveredId === n.id ? 3.2 : 2;
           swayX = Math.sin(time * 1.1 + seed) * amp;
@@ -313,7 +315,7 @@ export function SphericalTree3D({ domains, nodes, folders, onStartSocratic, onPr
         if (!a || !b) continue;
         const isHot = hoveredId === e.to || hoveredId === e.from || selectedNode?.id === e.to;
         const alpha = depthAlpha((a.depth + b.depth) / 2);
-        const toLeaf = b.node.kind === 'knowledge' || b.node.kind === 'decision';
+        const toLeaf = b.node.kind === 'knowledge' || b.node.kind === 'decision' || b.node.kind === 'summary';
         const fromRoot = a.node.kind === 'root';
         const mx = (a.sx + b.sx) / 2;
         const my = (a.sy + b.sy) / 2;
@@ -389,11 +391,14 @@ export function SphericalTree3D({ domains, nodes, folders, onStartSocratic, onPr
           const parent = node.parentId ? projMap.get(node.parentId) : undefined;
           const angle = parent ? Math.atan2(sy - parent.sy, sx - parent.sx) : 0;
           const isK = node.kind === 'knowledge';
-          drawLeaf(sx, sy, r * 1.05, angle, isK ? C.mind : C.leaf, withAlpha('#ffffff', 0.7), alpha);
+          const isS = node.kind === 'summary';
+          const fillCol = isS ? C.sun : isK ? C.mind : C.leaf;
+          const strokeCol = isS ? C.sunDark : isK ? C.mindDark : C.leafDark;
+          drawLeaf(sx, sy, r * (isS ? 1.25 : 1.05), angle, fillCol, withAlpha('#ffffff', 0.7), alpha);
           if (isSelected || isHover) {
             ctx.beginPath();
             ctx.arc(sx, sy, r * 1.4, 0, Math.PI * 2);
-            ctx.strokeStyle = isK ? C.mindDark : C.leafDark;
+            ctx.strokeStyle = strokeCol;
             ctx.lineWidth = 1.5;
             ctx.stroke();
           }

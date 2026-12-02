@@ -6,6 +6,7 @@ import {
   Compass,
   FolderInput,
   GraduationCap,
+  Layers,
   Loader2,
   ShieldCheck,
   Target,
@@ -143,6 +144,10 @@ export function NodeCard({
   onPropose: () => void;
 }) {
   const isKnowledge = node.node_type === 'knowledge';
+  const isSummary = node.node_type === 'summary';
+  const chipClass = isSummary ? 'chip-sun' : isKnowledge ? 'chip-mind' : 'chip-leaf';
+  const keywordClass = isSummary ? 'text-sun-700' : isKnowledge ? 'text-mind-700' : 'text-leaf-700';
+  const meterTone = isSummary ? 'sun' : isKnowledge ? 'mind' : 'leaf';
   return (
     <motion.article
       layout
@@ -166,15 +171,22 @@ export function NodeCard({
       )}
       <div className="relative">
         <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-          <span className={`chip ${isKnowledge ? 'chip-mind' : 'chip-leaf'}`}>
-            {isKnowledge ? <BookOpen className="h-3.5 w-3.5" /> : <Compass className="h-3.5 w-3.5" />}
-            {isKnowledge ? '知识类' : '决策类'} · v{node.schema_version}
+          <span className={`chip ${chipClass}`}>
+            {isSummary ? (
+              <Layers className="h-3.5 w-3.5" />
+            ) : isKnowledge ? (
+              <BookOpen className="h-3.5 w-3.5" />
+            ) : (
+              <Compass className="h-3.5 w-3.5" />
+            )}
+            {isSummary ? '总结卡片 · 原文零删改' : isKnowledge ? '知识类' : '决策类'}
+            {!isSummary && ` · v${node.schema_version}`}
           </span>
-          <Meter value={node.conversion_weight} label="效用" tone={isKnowledge ? 'mind' : 'leaf'} />
+          <Meter value={node.conversion_weight} label="效用" tone={meterTone} />
         </div>
 
         {node.short_keyword && node.short_keyword !== node.title && (
-          <div className={`text-sm font-bold ${isKnowledge ? 'text-mind-700' : 'text-leaf-700'}`}>
+          <div className={`text-sm font-bold ${keywordClass}`}>
             {node.short_keyword}
           </div>
         )}

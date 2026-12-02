@@ -1,5 +1,5 @@
 export type DomainSlug = string;
-export type NodeType = 'knowledge' | 'decision';
+export type NodeType = 'knowledge' | 'decision' | 'summary';
 export type Bandwidth = 'low' | 'medium' | 'high';
 export type ProviderType = 'deepseek' | 'openai_compatible' | 'local';
 
@@ -427,6 +427,16 @@ export const api = {
   verifyNode: (node_id: string) =>
     req<{ id: string; needs_verification: number }>(`/api/nodes/${node_id}/verify`, {
       method: 'POST',
+    }),
+  summarizeFolder: (domain_slug: DomainSlug, folder_path?: string | null) =>
+    req<{
+      node: CrystallizedNode;
+      source_count: number;
+      sections_count: number;
+      target_folder: string;
+    }>('/api/nodes/summarize-folder', {
+      method: 'POST',
+      body: JSON.stringify({ domain_slug, folder_path: folder_path || null }),
     }),
   getSchemaStatus: (domain_slug: DomainSlug) =>
     req<SchemaEvolutionStatus>(`/api/architect/schema-status/${domain_slug}`),

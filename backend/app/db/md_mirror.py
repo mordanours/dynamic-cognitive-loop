@@ -65,6 +65,22 @@ def export_node_markdown(
         else:
             lines.append(f"- **{key}**: {val}")
 
+    rich_blocks = node.get("rich_blocks")
+    if rich_blocks is None and node.get("rich_blocks_json"):
+        try:
+            rich_blocks = json.loads(node["rich_blocks_json"])
+        except Exception:
+            rich_blocks = []
+    if rich_blocks:
+        lines.extend(["", "## 完整内容分区", ""])
+        for rb in rich_blocks:
+            if isinstance(rb, dict) and rb.get("markdown"):
+                if rb.get("title"):
+                    lines.append(f"### {rb['title']}")
+                    lines.append("")
+                lines.append(rb["markdown"])
+                lines.append("")
+
     if actions:
         lines.extend(["", "## 关联微行动与审计状态", ""])
         for act in actions:
