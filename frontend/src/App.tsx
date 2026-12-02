@@ -45,6 +45,7 @@ import { ArchitectPanel } from './components/ArchitectPanel';
 import { AuditModal } from './components/AuditModal';
 import { AuthScreen } from './components/AuthScreen';
 import { ActionCard, NodeCard } from './components/Cards';
+import { NodeEditorModal } from './components/NodeEditorModal';
 import { SettingsModal } from './components/SettingsModal';
 import { SocraticModal } from './components/SocraticModal';
 import { SphericalTree3D } from './components/SphericalTree3D';
@@ -103,6 +104,10 @@ export function App() {
   const [captureOpen, setCaptureOpen] = useState(false);
   const [auditTarget, setAuditTarget] = useState<ActionExperiment | null>(null);
   const [socraticNodeId, setSocraticNodeId] = useState<string | null>(null);
+  const [editorState, setEditorState] = useState<{ open: boolean; node: CrystallizedNode | null }>({
+    open: false,
+    node: null,
+  });
 
   // Freshly crystallized cards (ids that appeared since the previous refresh) get a short glow.
   const knownNodeIds = useRef<Set<string> | null>(null);
@@ -758,6 +763,15 @@ export function App() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    onClick={() => setEditorState({ open: true, node: null })}
+                    disabled={busyId !== null}
+                    title="手动新建一张知识、决策或总结卡片"
+                    className="btn btn-soft-leaf btn-press btn-sm"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    新建卡片
+                  </button>
                   {selectedFolderPath !== '核心认知/总结卡片' && (
                     <button
                       onClick={handleSummarizeFolder}
@@ -982,6 +996,7 @@ export function App() {
                             await api.moveNodeFolder(node.id, p);
                             await refreshAll();
                           }}
+                          onEdit={() => setEditorState({ open: true, node })}
                           onVerify={async () => {
                             await api.verifyNode(node.id);
                             await refreshAll();
@@ -1071,6 +1086,34 @@ export function App() {
         onSubmitted={() => {
           refreshAll();
           setBanner({ type: 'ok', text: '审计反馈已写入！权重与用户反馈记忆已更新。' });
+        }}
+      />
+      <NodeEditorModal
+        open={editorState.open}
+        node={editorState.node}
+        domainSlug={selectedDomain}
+        defaultFolderPath={selectedFolderPath || '核心认知'}
+        defaultNodeType={typeFilter === 'all' ? 'decision' : typeFilter}
+        folderPaths={folderTree.allPaths}
+        onClose={() => setEditorState({ open: false, node: null })}
+        onSaved={async (saved, mode) => {
+          await refreshAll();
+          const savedRel =
+            (saved.folder_path || `${saved.domain_slug}/核心认知`).split('/').slice(1).join('/') || '核心认知';
+          if (selectedFolderPath !== null && selectedFolderPath !== savedRel) {
+            setSelectedFolderPath(savedRel);
+          }
+          if (typeFilter !== 'all' && typeFilter !== saved.node_type) {
+            setTypeFilter('all');
+          }
+          setBanner({
+            type: 'ok',
+            text: mode === 'create' ? `已手动创建卡片「${saved.title}」` : `已保存卡片「${saved.title}」的修改`,
+          });
+        }}
+        onDeleted={async (_id, deletedTitle) => {
+          await refreshAll();
+          setBanner({ type: 'ok', text: `已删除卡片「${deletedTitle}」` });
         }}
       />
 

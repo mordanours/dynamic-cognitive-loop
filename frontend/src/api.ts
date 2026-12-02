@@ -319,6 +319,44 @@ export const api = {
       body: JSON.stringify({ stream_id, domain_slug }),
     }),
   listNodes: () => req<CrystallizedNode[]>('/api/nodes'),
+  createNode: (payload: {
+    domain_slug: DomainSlug;
+    node_type: NodeType;
+    folder_path: string;
+    short_keyword?: string;
+    title: string;
+    atomic_claim: string;
+    payload?: Record<string, unknown>;
+    rich_blocks?: RichBlock[];
+    confidence?: number;
+    conversion_weight?: number;
+  }) =>
+    req<CrystallizedNode>('/api/nodes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateNode: (
+    node_id: string,
+    payload: {
+      node_type?: NodeType;
+      folder_path?: string;
+      short_keyword?: string;
+      title?: string;
+      atomic_claim?: string;
+      payload?: Record<string, unknown>;
+      rich_blocks?: RichBlock[];
+      confidence?: number;
+      conversion_weight?: number;
+    },
+  ) =>
+    req<CrystallizedNode>(`/api/nodes/${node_id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteNode: (node_id: string) =>
+    req<{ deleted: string }>(`/api/nodes/${node_id}`, {
+      method: 'DELETE',
+    }),
   listActions: () => req<ActionExperiment[]>('/api/actions'),
   proposeAction: (node_id: string) =>
     req<ActionExperiment>('/api/actions/propose', {

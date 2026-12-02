@@ -13,11 +13,26 @@ def _safe_filename(text: str) -> str:
     return cleaned[:48].strip("_") or "node"
 
 
+def delete_node_markdown(node: dict[str, Any]) -> None:
+    """Remove any mirrored markdown files for a node inside the user's vault directory."""
+    user_id = _safe_filename(node.get("user_id") or "usr_default")
+    user_dir = VAULT_DIR / user_id
+    if not user_dir.exists():
+        return
+    prefix = f"{node['id']}_"
+    for p in user_dir.rglob(f"{prefix}*.md"):
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def export_node_markdown(
     node: dict[str, Any],
     actions: list[dict[str, Any]] | None = None,
 ) -> Path:
     """Mirror a crystallized node into vault/<user_id>/<folder_path>/<id>_<title>.md."""
+    delete_node_markdown(node)
     user_id = _safe_filename(node.get("user_id") or "usr_default")
     folder_rel = (node.get("folder_path") or node["domain_slug"]).strip("/")
     safe_parts = [_safe_filename(p) for p in folder_rel.split("/") if p.strip()]

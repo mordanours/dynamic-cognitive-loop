@@ -8,6 +8,7 @@ import {
   GraduationCap,
   Layers,
   Loader2,
+  Pencil,
   ShieldCheck,
   Target,
   Zap,
@@ -116,6 +117,16 @@ export function ActionCard({
 /* ------------------------------------------------------------------ */
 /* Crystallized node card                                              */
 /* ------------------------------------------------------------------ */
+function formatPayloadValue(v: unknown): string {
+  if (typeof v === 'string') return v;
+  if (Array.isArray(v)) {
+    return v
+      .map((item) => `- ${typeof item === 'string' ? item : JSON.stringify(item, null, 0)}`)
+      .join('\n');
+  }
+  return '```json\n' + JSON.stringify(v, null, 2) + '\n```';
+}
+
 export function NodeCard({
   node,
   expanded,
@@ -126,6 +137,7 @@ export function NodeCard({
   currentRelPath,
   onToggleExpand,
   onMove,
+  onEdit,
   onVerify,
   onSocratic,
   onPropose,
@@ -139,6 +151,7 @@ export function NodeCard({
   currentRelPath: string;
   onToggleExpand: () => void;
   onMove: (path: string) => void;
+  onEdit: () => void;
   onVerify: () => void;
   onSocratic: () => void;
   onPropose: () => void;
@@ -182,7 +195,17 @@ export function NodeCard({
             {isSummary ? '总结卡片 · 原文零删改' : isKnowledge ? '知识类' : '决策类'}
             {!isSummary && ` · v${node.schema_version}`}
           </span>
-          <Meter value={node.conversion_weight} label="效用" tone={meterTone} />
+          <div className="flex items-center gap-2">
+            <Meter value={node.conversion_weight} label="效用" tone={meterTone} />
+            <button
+              onClick={onEdit}
+              title="编辑、增删内容或删除该卡片"
+              className="btn btn-soft-clay btn-sm !px-2.5 !py-1"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              编辑
+            </button>
+          </div>
         </div>
 
         {node.short_keyword && node.short_keyword !== node.title && (
@@ -253,7 +276,7 @@ export function NodeCard({
             {Object.entries(node.payload).map(([k, v]) => (
               <div key={k}>
                 <div className="eyebrow mb-0.5">{k}</div>
-                <RichMarkdown content={typeof v === 'string' ? v : JSON.stringify(v, null, 2)} />
+                <RichMarkdown content={formatPayloadValue(v)} />
               </div>
             ))}
           </div>
